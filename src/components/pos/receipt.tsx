@@ -6,6 +6,10 @@ interface ReceiptProps {
     items: CartItem[];
     total: number;
     paymentMethod: PaymentMethod;
+    amountPaid: number;
+    change: number;
+    discount: number;
+    vatAmount: number;
     cashierName: string;
     date: Date;
 }
@@ -15,6 +19,10 @@ export default function Receipt({
     items,
     total,
     paymentMethod,
+    amountPaid,
+    change,
+    discount,
+    vatAmount,
     cashierName,
     date,
 }: ReceiptProps) {
@@ -22,7 +30,7 @@ export default function Receipt({
         <div className="font-mono text-sm text-slate-800">
             {/* Header */}
             <div className="text-center border-b border-dashed border-slate-300 pb-4 mb-4">
-                <h2 className="text-xl font-bold">SCHOOL SUPPLIES STORE</h2>
+                <h2 className="text-xl font-bold">CJYM School Supplies</h2>
                 <p className="text-slate-500">Official Receipt</p>
             </div>
 
@@ -62,7 +70,7 @@ export default function Receipt({
                                 <td className="py-1">
                                     <div className="line-clamp-1">{item.product.name}</div>
                                     <div className="text-xs text-slate-500">
-                                        @ {formatCurrency(item.product.price)}
+                                        @ {formatCurrency(item.product.price)} {item.product.is_vat ? '(V)' : ''}
                                     </div>
                                 </td>
                                 <td className="text-center py-1">{item.quantity}</td>
@@ -77,10 +85,36 @@ export default function Receipt({
 
             {/* Total */}
             <div className="border-b border-dashed border-slate-300 pb-4 mb-4">
-                <div className="flex justify-between text-lg font-bold">
+                <div className="flex justify-between">
+                    <span className="text-slate-500">Subtotal</span>
+                    <span>{formatCurrency(total / (1 - discount / 100))}</span>
+                </div>
+                {discount > 0 && (
+                    <div className="flex justify-between text-slate-500">
+                        <span>Discount ({discount}%)</span>
+                        <span>-{formatCurrency((total / (1 - discount / 100)) - total)}</span>
+                    </div>
+                )}
+                <div className="flex justify-between text-slate-500">
+                    <span>VAT (12%)</span>
+                    <span>{formatCurrency(vatAmount)}</span>
+                </div>
+                <div className="flex justify-between text-lg font-bold mt-2">
                     <span>TOTAL</span>
                     <span>{formatCurrency(total)}</span>
                 </div>
+
+                <div className="border-t border-dashed border-slate-300 my-2 pt-2">
+                    <div className="flex justify-between">
+                        <span className="text-slate-500">Amount Paid</span>
+                        <span>{formatCurrency(amountPaid)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                        <span className="text-slate-500">Change</span>
+                        <span>{formatCurrency(change)}</span>
+                    </div>
+                </div>
+
                 <div className="flex justify-between text-slate-500 mt-2">
                     <span>Payment Method:</span>
                     <span className="uppercase">{paymentMethod}</span>

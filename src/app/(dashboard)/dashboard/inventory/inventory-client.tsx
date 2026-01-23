@@ -5,11 +5,14 @@ import { Product } from '@/types/database.types';
 import { adjustInventory } from '@/app/actions/products';
 import { formatCurrency } from '@/lib/utils';
 
+import { formatDate } from '@/lib/utils';
+
 interface InventoryClientProps {
     initialProducts: Product[];
+    restockDates: Record<string, string>;
 }
 
-export default function InventoryClient({ initialProducts }: InventoryClientProps) {
+export default function InventoryClient({ initialProducts, restockDates }: InventoryClientProps) {
     const [products, setProducts] = useState(initialProducts);
     const [showModal, setShowModal] = useState(false);
     const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -62,8 +65,8 @@ export default function InventoryClient({ initialProducts }: InventoryClientProp
                     <button
                         onClick={() => setFilter('all')}
                         className={`px-4 py-2 rounded-xl transition-colors ${filter === 'all'
-                                ? 'bg-blue-500 text-white'
-                                : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
+                            ? 'bg-blue-500 text-white'
+                            : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
                             }`}
                     >
                         All Products
@@ -71,8 +74,8 @@ export default function InventoryClient({ initialProducts }: InventoryClientProp
                     <button
                         onClick={() => setFilter('low')}
                         className={`px-4 py-2 rounded-xl transition-colors ${filter === 'low'
-                                ? 'bg-amber-500 text-white'
-                                : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
+                            ? 'bg-amber-500 text-white'
+                            : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
                             }`}
                     >
                         Low Stock Only
@@ -86,8 +89,8 @@ export default function InventoryClient({ initialProducts }: InventoryClientProp
                     <div
                         key={product.id}
                         className={`bg-slate-800/50 backdrop-blur-xl rounded-2xl border p-6 ${product.stock <= product.min_stock
-                                ? 'border-amber-500/50'
-                                : 'border-slate-700/50'
+                            ? 'border-amber-500/50'
+                            : 'border-slate-700/50'
                             }`}
                     >
                         <div className="flex items-start justify-between">
@@ -113,10 +116,15 @@ export default function InventoryClient({ initialProducts }: InventoryClientProp
                             <div>
                                 <p className="text-sm text-slate-400">Min. Stock</p>
                                 <p className="text-2xl font-bold text-slate-300">{product.min_stock}</p>
+                                <p className="text-2xl font-bold text-slate-300">{product.min_stock}</p>
                             </div>
                         </div>
 
-                        <div className="mt-4 pt-4 border-t border-slate-700">
+                        <div className="mt-4 pt-4 border-t border-slate-700/50">
+                            <div className="flex justify-between items-center text-xs text-slate-400 mb-3">
+                                <span>Last Restock:</span>
+                                <span>{restockDates[product.id] ? formatDate(restockDates[product.id]) : 'Never'}</span>
+                            </div>
                             <div className="flex items-center justify-between">
                                 <span className="text-slate-400">{formatCurrency(product.price)}</span>
                                 <button

@@ -214,3 +214,18 @@ BEGIN
     VALUES (p_product_id, p_change, p_reason);
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
+-- =============================================
+-- SHIFT LOGS TABLE
+-- =============================================
+CREATE TABLE IF NOT EXISTS shift_logs (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    cashier_id UUID REFERENCES profiles(id) ON DELETE CASCADE,
+    clock_in TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    clock_out TIMESTAMPTZ,
+    sales_count INTEGER DEFAULT 0,
+    total_collected NUMERIC(10, 2) DEFAULT 0,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_shift_logs_cashier ON shift_logs(cashier_id);
+CREATE INDEX IF NOT EXISTS idx_shift_logs_clock_in ON shift_logs(clock_in DESC);

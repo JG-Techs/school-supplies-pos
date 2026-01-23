@@ -5,8 +5,8 @@ import './globals.css';
 const inter = Inter({ subsets: ['latin'] });
 
 export const metadata: Metadata = {
-  title: 'School Supplies POS',
-  description: 'Point of Sale and Inventory Management System for School Supplies Store',
+  title: 'CJYM School Supplies',
+  description: 'Point of Sale and Inventory Management System for CJYM School Supplies',
 };
 
 export default function RootLayout({

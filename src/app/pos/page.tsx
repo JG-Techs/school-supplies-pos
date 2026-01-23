@@ -28,6 +28,7 @@ export default async function POSPage() {
         <POSClient
             products={products || []}
             cashierName={profile.full_name}
+            role={profile.role}
         />
     );
 }

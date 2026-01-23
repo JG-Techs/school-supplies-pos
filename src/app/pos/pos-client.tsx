@@ -1,31 +1,49 @@
 'use client';
 
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
+
 import { Product, CartItem, PaymentMethod } from '@/types/database.types';
 import { createSale } from '@/app/actions/sales';
+import { startShift, endShift, getActiveShift } from '@/app/actions/shift';
+import { logout } from '@/app/actions/auth';
 import { formatCurrency } from '@/lib/utils';
 import Receipt from '@/components/pos/receipt';
+import { Html5QrcodeScanner } from 'html5-qrcode';
 
 interface POSClientProps {
     products: Product[];
     cashierName: string;
+    role: string;
 }
 
-export default function POSClient({ products, cashierName }: POSClientProps) {
+export default function POSClient({ products, cashierName, role }: POSClientProps) {
+
     const [cart, setCart] = useState<CartItem[]>([]);
     const [searchQuery, setSearchQuery] = useState('');
     const [showPayment, setShowPayment] = useState(false);
     const [showReceipt, setShowReceipt] = useState(false);
+    const [showScanner, setShowScanner] = useState(false);
     const [loading, setLoading] = useState(false);
+    const [amountPaid, setAmountPaid] = useState<number>(0);
+    const [discount, setDiscount] = useState<number>(0);
+
+    const [shiftId, setShiftId] = useState<string | null>(null);
     const [lastSale, setLastSale] = useState<{
         id: string;
         items: CartItem[];
         total: number;
         paymentMethod: PaymentMethod;
+        amountPaid: number;
+        change: number;
+        discount: number;
+        vatAmount: number;
         date: Date;
     } | null>(null);
     const receiptRef = useRef<HTMLDivElement>(null);
+    const barcodeBuffer = useRef<string>('');
+    const lastKeyTime = useRef<number>(0);
 
+    // Filter products
     const filteredProducts = products.filter(
         (p) =>
             p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -34,24 +52,121 @@ export default function POSClient({ products, cashierName }: POSClientProps) {
 
     const total = cart.reduce((sum, item) => sum + item.product.price * item.quantity, 0);
 
-    function addToCart(product: Product) {
-        const existing = cart.find((item) => item.product.id === product.id);
-        if (existing) {
-            if (existing.quantity >= product.stock) {
-                alert('Not enough stock!');
-                return;
+    // VAT is 12% of the price for VAT-able items.
+    // Price displayed includes VAT. So VAT = Price * 12/112 if inclusive, or Price * 0.12 if exclusive.
+    // Usually retail is inclusive. But let's assume exclusive addition for simplicty or inclusive extraction? 
+    // "if there's a vat for an Item if being added on the product(vat or no vat)" 
+    // Let's assume the price in DB is the base price, and VAT is added? Or Price is final?
+    // Retail usually Price is Final. Tax is extracted.
+    // VAT Amount = Total VATable Sales / 1.12 * 0.12
+    const vatableSales = cart.reduce((sum, item) => {
+        return item.product.is_vat ? sum + (item.product.price * item.quantity) : sum;
+    }, 0);
+
+    const vatAmount = (vatableSales / 1.12) * 0.12;
+
+    const totalWithDiscount = total * (1 - discount / 100);
+
+    // Initialize Shift
+    useEffect(() => {
+        async function initShift() {
+            const active = await getActiveShift();
+            if (active) {
+                setShiftId(active.id);
+            } else {
+                const newShift = await startShift();
+                if (newShift.data) {
+                    setShiftId(newShift.data.id);
+                }
             }
-            setCart(
-                cart.map((item) =>
+        }
+        initShift();
+    }, []);
+
+    const addToCart = useCallback((product: Product) => {
+        // Use functional state update to ensure we have the latest cart
+        setCart(currentCart => {
+            const existing = currentCart.find((item) => item.product.id === product.id);
+            if (existing) {
+                if (existing.quantity >= product.stock) {
+                    alert('Not enough stock!');
+                    return currentCart;
+                }
+                return currentCart.map((item) =>
                     item.product.id === product.id
                         ? { ...item, quantity: item.quantity + 1 }
                         : item
-                )
-            );
+                );
+            } else {
+                return [...currentCart, { product, quantity: 1 }];
+            }
+        });
+    }, []);
+
+    // Barcode Listener
+    const handleBarcodeScan = useCallback((barcode: string) => {
+        const product = products.find(p => p.sku === barcode);
+        if (product) {
+            addToCart(product);
+            // Optional: Play a beep sound
         } else {
-            setCart([...cart, { product, quantity: 1 }]);
+            console.warn('Product not found for barcode:', barcode);
         }
-    }
+    }, [products, addToCart]);
+
+    useEffect(() => {
+        if (showScanner) {
+            const scanner = new Html5QrcodeScanner(
+                'reader',
+                { fps: 10, qrbox: { width: 250, height: 250 } },
+                /* verbose= */ false
+            );
+
+            scanner.render(
+                (decodedText) => {
+                    handleBarcodeScan(decodedText);
+                    scanner.clear();
+                    setShowScanner(false);
+                },
+                (error) => {
+                    console.warn(error);
+                }
+            );
+
+            return () => {
+                scanner.clear().catch(console.error);
+            };
+        }
+    }, [showScanner, handleBarcodeScan]);
+
+    useEffect(() => {
+        const handleKeyDown = (e: KeyboardEvent) => {
+            // Ignore if focus is on an input (unless we want to override it, but safest is to let input handle it)
+            // However, user specifically asked for "automatic add". 
+            // Scanners act as keyboard.
+            // Logic: If inputs are very fast (<50ms), it's a scanner.
+
+            const currentTime = Date.now();
+            if (currentTime - lastKeyTime.current > 100) {
+                barcodeBuffer.current = ''; // Reset buffer if too slow (manual typing)
+            }
+            lastKeyTime.current = currentTime;
+
+            if (e.key === 'Enter') {
+                if (barcodeBuffer.current.length > 0) {
+                    handleBarcodeScan(barcodeBuffer.current);
+                    barcodeBuffer.current = '';
+                }
+            } else if (e.key.length === 1) { // Printable chars
+                barcodeBuffer.current += e.key;
+            }
+        };
+
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [handleBarcodeScan]);
+
+
 
     function updateQuantity(productId: string, quantity: number) {
         if (quantity <= 0) {
@@ -77,9 +192,15 @@ export default function POSClient({ products, cashierName }: POSClientProps) {
     function clearCart() {
         setCart([]);
         setShowPayment(false);
+        setAmountPaid(0);
+        setDiscount(0);
     }
 
     async function handlePayment(paymentMethod: PaymentMethod) {
+        if (amountPaid < totalWithDiscount && paymentMethod === 'cash') {
+            alert('Insufficient amount paid');
+            return;
+        }
         setLoading(true);
 
         const items = cart.map((item) => ({
@@ -99,8 +220,12 @@ export default function POSClient({ products, cashierName }: POSClientProps) {
         setLastSale({
             id: result.saleId!,
             items: [...cart],
-            total,
+            total: totalWithDiscount,
             paymentMethod,
+            amountPaid,
+            change: amountPaid - totalWithDiscount,
+            discount,
+            vatAmount,
             date: new Date(),
         });
 
@@ -108,6 +233,13 @@ export default function POSClient({ products, cashierName }: POSClientProps) {
         setShowPayment(false);
         setShowReceipt(true);
         setLoading(false);
+    }
+
+    async function handleLogout() {
+        if (shiftId) {
+            await endShift(shiftId);
+        }
+        await logout();
     }
 
     function handlePrint() {
@@ -124,14 +256,20 @@ export default function POSClient({ products, cashierName }: POSClientProps) {
                     <div className="flex items-center justify-between mb-4">
                         <div>
                             <h1 className="text-2xl font-bold text-white">POS Terminal</h1>
-                            <p className="text-slate-400 text-sm">Logged in as {cashierName}</p>
+                            <div className="flex items-center gap-2">
+                                <span className="text-slate-400 text-sm">Logged in as {cashierName}</span>
+                                {shiftId && <span className="text-green-500 text-xs px-2 py-0.5 bg-green-500/10 rounded-full">Shift Active</span>}
+                            </div>
                         </div>
-                        <a
-                            href="/dashboard"
-                            className="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded-xl transition-colors"
+                        <button
+                            onClick={handleLogout}
+                            className="px-4 py-2 bg-red-600/20 hover:bg-red-600/30 text-red-500 border border-red-600/30 rounded-xl transition-colors flex items-center gap-2"
                         >
-                            Back to Dashboard
-                        </a>
+                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+                            </svg>
+                            End Shift & Logout
+                        </button>
                     </div>
 
                     {/* Search */}
@@ -151,12 +289,21 @@ export default function POSClient({ products, cashierName }: POSClientProps) {
                         </svg>
                         <input
                             type="text"
-                            placeholder="Search products by name or SKU..."
+                            placeholder="Search products by name or SKU... (or scan barcode)"
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
-                            className="w-full pl-12 pr-4 py-4 bg-slate-800/50 border border-slate-700 rounded-2xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 text-lg"
+                            className="w-full pl-12 pr-12 py-4 bg-slate-800/50 border border-slate-700 rounded-2xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 text-lg"
                             autoFocus
                         />
+                        <button
+                            onClick={() => setShowScanner(true)}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 p-2 text-slate-400 hover:text-white bg-slate-700/50 rounded-lg transition-colors"
+                        >
+                            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
+                            </svg>
+                        </button>
                     </div>
 
                     {/* Products Grid */}
@@ -168,8 +315,8 @@ export default function POSClient({ products, cashierName }: POSClientProps) {
                                     onClick={() => addToCart(product)}
                                     disabled={product.stock <= 0}
                                     className={`p-4 rounded-2xl text-left transition-all ${product.stock <= 0
-                                            ? 'bg-slate-800/30 opacity-50 cursor-not-allowed'
-                                            : 'bg-slate-800/50 hover:bg-slate-700/50 hover:scale-[1.02] active:scale-[0.98] border border-slate-700/50 hover:border-blue-500/50'
+                                        ? 'bg-slate-800/30 opacity-50 cursor-not-allowed'
+                                        : 'bg-slate-800/50 hover:bg-slate-700/50 hover:scale-[1.02] active:scale-[0.98] border border-slate-700/50 hover:border-blue-500/50'
                                         }`}
                                 >
                                     <div className="text-white font-medium text-sm line-clamp-2 mb-2">
@@ -217,7 +364,7 @@ export default function POSClient({ products, cashierName }: POSClientProps) {
                                     />
                                 </svg>
                                 <p>Cart is empty</p>
-                                <p className="text-sm">Tap products to add</p>
+                                <p className="text-sm">Tap products or scan barcode</p>
                             </div>
                         ) : (
                             <div className="space-y-3">
@@ -320,7 +467,63 @@ export default function POSClient({ products, cashierName }: POSClientProps) {
                 <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50 p-4">
                     <div className="bg-slate-800 rounded-2xl border border-slate-700 p-6 w-full max-w-md">
                         <h2 className="text-2xl font-bold text-white mb-2">Payment</h2>
-                        <p className="text-slate-400 mb-6">Total: {formatCurrency(total)}</p>
+
+                        <div className="space-y-4 mb-6">
+                            <div className="flex justify-between text-slate-400">
+                                <span>Subtotal:</span>
+                                <span>{formatCurrency(total)}</span>
+                            </div>
+
+                            {/* VAT Display */}
+                            <div className="flex justify-between text-slate-400 text-sm">
+                                <span>VAT (12%):</span>
+                                <span>{formatCurrency(vatAmount)}</span>
+                            </div>
+
+                            {/* Discount Input (Admin Only) */}
+                            {role === 'admin' && (
+                                <div className="flex items-center justify-between gap-4">
+                                    <span className="text-slate-400">Discount (%):</span>
+                                    <input
+                                        type="number"
+                                        min="0"
+                                        max="100"
+                                        value={discount}
+                                        onChange={(e) => {
+                                            const val = parseFloat(e.target.value);
+                                            setDiscount(isNaN(val) ? 0 : val);
+                                        }}
+                                        className="w-24 px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-right"
+                                    />
+                                </div>
+                            )}
+
+                            <div className="flex justify-between text-xl font-bold text-white border-t border-slate-700 pt-2">
+                                <span>Total to Pay:</span>
+                                <span>{formatCurrency(totalWithDiscount)}</span>
+                            </div>
+
+                            <div className="space-y-2">
+                                <label className="text-slate-400 block">Amount Paid</label>
+                                <input
+                                    type="number"
+                                    value={amountPaid || ''}
+                                    onChange={(e) => {
+                                        const val = parseFloat(e.target.value);
+                                        setAmountPaid(isNaN(val) ? 0 : val);
+                                    }}
+                                    className="w-full px-4 py-3 bg-slate-900 border border-slate-700 rounded-xl text-white text-2xl font-bold"
+                                    placeholder="0.00"
+                                />
+                            </div>
+
+                            <div className="flex justify-between text-slate-300">
+                                <span>Change:</span>
+                                <span className={amountPaid >= totalWithDiscount ? 'text-green-400' : 'text-slate-500'}>
+                                    {formatCurrency(Math.max(0, amountPaid - totalWithDiscount))}
+                                </span>
+                            </div>
+                        </div>
 
                         <div className="grid grid-cols-2 gap-4">
                             {[
@@ -332,8 +535,8 @@ export default function POSClient({ products, cashierName }: POSClientProps) {
                                 <button
                                     key={option.method}
                                     onClick={() => handlePayment(option.method)}
-                                    disabled={loading}
-                                    className="flex flex-col items-center justify-center gap-2 p-6 bg-slate-700 hover:bg-slate-600 rounded-2xl transition-all disabled:opacity-50"
+                                    disabled={loading || (option.method === 'cash' && amountPaid < totalWithDiscount)}
+                                    className="flex flex-col items-center justify-center gap-2 p-6 bg-slate-700 hover:bg-slate-600 rounded-2xl transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                                 >
                                     <span className="text-3xl">{option.icon}</span>
                                     <span className="text-white font-medium">{option.label}</span>
@@ -351,6 +554,19 @@ export default function POSClient({ products, cashierName }: POSClientProps) {
                 </div>
             )}
 
+            {/* Scanner Modal */}
+            {showScanner && (
+                <div className="fixed inset-0 bg-black/90 z-50 flex flex-col items-center justify-center p-4">
+                    <div id="reader" className="w-full max-w-sm bg-white rounded-xl overflow-hidden"></div>
+                    <button
+                        onClick={() => setShowScanner(false)}
+                        className="mt-4 px-6 py-3 bg-slate-700 text-white rounded-xl hover:bg-slate-600"
+                    >
+                        Close Scanner
+                    </button>
+                </div>
+            )}
+
             {/* Receipt Modal */}
             {showReceipt && lastSale && (
                 <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50 p-4">
@@ -361,6 +577,10 @@ export default function POSClient({ products, cashierName }: POSClientProps) {
                                 items={lastSale.items}
                                 total={lastSale.total}
                                 paymentMethod={lastSale.paymentMethod}
+                                amountPaid={lastSale.amountPaid}
+                                change={lastSale.change}
+                                discount={lastSale.discount}
+                                vatAmount={lastSale.vatAmount}
                                 cashierName={cashierName}
                                 date={lastSale.date}
                             />

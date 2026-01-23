@@ -57,7 +57,7 @@ export async function createProduct(formData: ProductFormData) {
 
     const { data, error } = await supabase
         .from('products')
-        .insert(formData as any)
+        .insert(formData)
         .select()
         .single();
 
@@ -75,7 +75,7 @@ export async function updateProduct(id: string, formData: Partial<ProductFormDat
 
     const { data, error } = await supabase
         .from('products')
-        .update(formData as any)
+        .update(formData)
         .eq('id', id)
         .select()
         .single();
@@ -115,8 +115,7 @@ export async function getLowStockProducts(): Promise<Product[]> {
       *,
       category:categories(*)
     `)
-        .eq('is_active', true)
-        .filter('stock', 'lte', 'min_stock');
+        .eq('is_active', true);
 
     if (error) throw error;
 
@@ -131,13 +130,89 @@ export async function adjustInventory(productId: string, change: number, reason:
         p_product_id: productId,
         p_change: change,
         p_reason: reason,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any);
 
     if (error) {
         return { error: error.message };
     }
 
-    revalidatePath('/dashboard/products');
     revalidatePath('/dashboard/inventory');
     return { success: true };
+}
+
+export async function getLastRestockDates(): Promise<Record<string, string>> {
+    const supabase = await createClient();
+
+    const { data, error } = await supabase
+        .from('inventory_logs')
+        .select('product_id, created_at')
+        .eq('reason', 'restock')
+        .order('created_at', { ascending: false });
+
+    if (error) {
+        console.error('Error fetching restock logs:', error);
+        return {};
+    }
+
+    const restockMap: Record<string, string> = {};
+
+    // Iterate and keep only the first (latest) occurrence
+    if (data) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        data.forEach((log: any) => {
+            if (!restockMap[log.product_id]) {
+                restockMap[log.product_id] = log.created_at;
+            }
+        });
+    }
+
+    return restockMap;
+}
+
+export async function getRestockHistory(productId?: string): Promise<Array<{
+    id: string;
+    product_id: string;
+    change: number;
+    reason: string;
+    created_at: string;
+    product_name?: string;
+    current_stock?: number;
+}>> {
+    const supabase = await createClient();
+
+    let query = supabase
+        .from('inventory_logs')
+        .select(`
+            id,
+            product_id,
+            change,
+            reason,
+            created_at,
+            product:products(name, stock)
+        `)
+        .eq('reason', 'restock')
+        .order('created_at', { ascending: false });
+
+    if (productId) {
+        query = query.eq('product_id', productId);
+    }
+
+    const { data, error } = await query;
+
+    if (error) {
+        console.error('Error fetching restock history:', error);
+        return [];
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return (data as any[]).map(log => ({
+        id: log.id,
+        product_id: log.product_id,
+        change: log.change,
+        reason: log.reason,
+        created_at: log.created_at,
+        product_name: log.product?.name || 'Unknown Product',
+        current_stock: log.product?.stock
+    }));
 }
